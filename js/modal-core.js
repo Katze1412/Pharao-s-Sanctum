@@ -6,6 +6,7 @@ function restoreFocus(id){
    MODAL — Hinzufügen / Bearbeiten
    ============================================================ */
 function openModalForNew(presetBox){
+  setPickerData = null;
   draft = emptyDraft();
   if(presetBox) draft.box = presetBox;
   editingId = null;
@@ -20,6 +21,7 @@ function openModalForNew(presetBox){
 function openModalForEdit(id){
   const c = cards.find(function(x){ return x.id===id; });
   if(!c) return;
+  setPickerData = null;
   draft = Object.assign({}, c);
   editingId = id;
   modalTab = 'manuell';
@@ -97,6 +99,14 @@ function renderManualForm(){
 
   return '' +
   '<div class="field"><label>Kartenname</label><input id="f-name" type="text" value="' + escapeAttr(draft.name) + '" placeholder="z.B. Blue-Eyes White Dragon"></div>' +
+  '<div class="field"><label>Kartencode (8-stellig, optional)</label>' +
+    '<div style="display:flex;gap:8px;">' +
+      '<input id="f-passcode" type="text" inputmode="numeric" class="mono" maxlength="10" style="flex:1;min-width:0;" value="' + escapeAttr(draft.passcode || '') + '" placeholder="z.B. 48348921">' +
+      '<button type="button" id="btn-load-card" class="btn btn-secondary" style="width:auto;padding:0 14px;">Daten laden</button>' +
+    '</div>' +
+    '<div id="load-status" class="hint" style="margin-top:6px;"></div>' +
+  '</div>' +
+  renderSetPicker() +
   '<div class="field-row">' +
     '<div class="field"><label>Set-Kürzel</label><input id="f-setcode" type="text" class="mono" value="' + escapeAttr(draft.setCode) + '" placeholder="LOB"></div>' +
     '<div class="field"><label>Kartennummer</label><input id="f-cardnumber" type="text" class="mono" value="' + escapeAttr(draft.cardNumber) + '" placeholder="DE001"></div>' +
@@ -176,7 +186,7 @@ function renderFormActions(){
 }
 
 function attachManualListeners(){
-  const ids = ['f-name','f-setcode','f-cardnumber','f-rarity','f-condition','f-quantity','f-value','f-archetype','f-box','f-lentto','f-lentsince','f-saleprice'];
+  const ids = ['f-name','f-passcode','f-setcode','f-cardnumber','f-rarity','f-condition','f-quantity','f-value','f-archetype','f-box','f-lentto','f-lentsince','f-saleprice'];
   ids.forEach(function(id){
     const el = document.getElementById(id);
     if(el){ el.oninput = function(){ syncDraftField(id, el.value); }; }
@@ -205,12 +215,15 @@ function attachManualListeners(){
   if(priceBtn){ priceBtn.onclick = fetchCardmarketPrice; }
   const archBtn = document.getElementById('btn-fetch-archetype');
   if(archBtn){ archBtn.onclick = fetchArchetype; }
+  const loadBtn = document.getElementById('btn-load-card');
+  if(loadBtn){ loadBtn.onclick = loadCardData; }
+  attachSetPickerListeners();
   const locBtn = document.getElementById('btn-manage-locations');
   if(locBtn){ locBtn.onclick = openLocManager; }
 }
 function syncDraftField(id, value){
   const map = {
-    'f-name':'name','f-setcode':'setCode','f-cardnumber':'cardNumber','f-rarity':'rarity',
+    'f-name':'name','f-passcode':'passcode','f-setcode':'setCode','f-cardnumber':'cardNumber','f-rarity':'rarity',
     'f-condition':'condition','f-quantity':'quantity','f-value':'value','f-archetype':'archetype','f-box':'box',
     'f-lentto':'lentTo','f-lentsince':'lentSince','f-saleprice':'salePrice'
   };

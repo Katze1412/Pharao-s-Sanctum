@@ -60,7 +60,7 @@ function showToast(msg){
 
 function emptyDraft(){
   return {
-    id: null, name:'', setCode:'', cardNumber:'', rarity:'', condition:'',
+    id: null, name:'', passcode:'', setCode:'', cardNumber:'', rarity:'', condition:'',
     quantity:1, value:'', box:'', archetype:'',
     isLent:false, lentTo:'', lentSince:'',
     saleStatus:'frei', salePrice:''

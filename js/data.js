@@ -3,8 +3,11 @@
    Aktuell: Claude Artifact Storage. Später einfach durch
    Supabase-Calls ersetzen (gleiche Funktionssignaturen behalten!).
    ============================================================ */
+// Spalte "passcode" in Supabase: true = vorhanden, false = fehlt, null = noch unbekannt
+let passcodeColumn = null;
+
 function cardToRow(c){
-  return {
+  const row = {
     id: c.id,
     user_id: currentUserId,
     name: c.name || '',
@@ -22,12 +25,19 @@ function cardToRow(c){
     sale_status: c.saleStatus || 'frei',
     sale_price: (c.salePrice !== '' && c.salePrice !== null && c.salePrice !== undefined) ? parseFloat(c.salePrice) : null
   };
+  // Kartencode nur mitschicken, wenn die Spalte existiert (oder noch unbekannt ist und ein Code vorliegt),
+  // damit Speichern auch ohne die neue Spalte weiter funktioniert.
+  const pc = String(c.passcode || '').trim();
+  if(passcodeColumn === true) row.passcode = pc || null;
+  else if(passcodeColumn === null && pc) row.passcode = pc;
+  return row;
 }
 
 function rowToCard(r){
   return {
     id: r.id,
     name: r.name || '',
+    passcode: r.passcode || '',
     setCode: r.set_code || '',
     cardNumber: r.card_number || '',
     rarity: r.rarity || '',
@@ -58,6 +68,7 @@ const DataLayer = {
         if (data.length < PAGE_SIZE) break;
         from += PAGE_SIZE;
       }
+      if(allRows.length > 0) passcodeColumn = ('passcode' in allRows[0]);
       return allRows.map(rowToCard);
     } catch (e) {
       console.error('Ladefehler (Karten)', e);
@@ -67,8 +78,15 @@ const DataLayer = {
   async saveAll(cardsArr) {
     if (!cardsArr || cardsArr.length === 0) return true;
     try {
-      const rows = cardsArr.map(cardToRow);
-      const { error } = await supabaseClient.from('cards').upsert(rows, { onConflict: 'id' });
+      let rows = cardsArr.map(cardToRow);
+      let { error } = await supabaseClient.from('cards').upsert(rows, { onConflict: 'id' });
+      if (error && /passcode/i.test(error.message || '')) {
+        // Spalte fehlt in Supabase: ohne Kartencode erneut speichern, damit nichts verloren geht
+        passcodeColumn = false;
+        showToast('Kartencode nicht gespeichert – Spalte "passcode" in Supabase anlegen (siehe schema.sql)');
+        rows = cardsArr.map(cardToRow);
+        ({ error } = await supabaseClient.from('cards').upsert(rows, { onConflict: 'id' }));
+      }
       if (error) { console.error('Speicherfehler', error); return false; }
       return true;
     } catch (e) {
@@ -198,7 +216,7 @@ function csvEscape(value){
 }
 
 function exportCsv(){
-  const headers = ['name','setCode','cardNumber','rarity','condition','quantity','value','archetype','box','isLent','lentTo','lentSince','saleStatus','salePrice'];
+  const headers = ['name','passcode','setCode','cardNumber','rarity','condition','quantity','value','archetype','box','isLent','lentTo','lentSince','saleStatus','salePrice'];
   const lines = [headers.join(',')];
   cards.forEach(function(c){
     lines.push(headers.map(function(h){ return csvEscape(c[h]); }).join(','));

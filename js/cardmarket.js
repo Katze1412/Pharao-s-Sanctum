@@ -1,5 +1,14 @@
 async function fetchYgoCard(name, setInfo){
-  const cleanName = name.trim().replace(/\s+/g, ' ');
+  // 0. Kartencode vorhanden: genau diese Karte direkt abrufen (unabhängig von Sprache und Schreibweise)
+  const pcode = setInfo ? ygoCleanPasscode(setInfo.passcode) : '';
+  if(pcode){
+    const byId = await fetchYgoCardById(pcode);
+    if(byId) return byId;
+  }
+  const cleanName = (name || '').trim().replace(/\s+/g, ' ');
+  if(!cleanName){
+    return setInfo ? await fetchYgoCardBySet(setInfo) : null;
+  }
   async function tryUrl(url){
     try{
       const res = await fetch(url);
@@ -48,6 +57,14 @@ async function fetchYgoCard(name, setInfo){
   return card || null;
 }
 
+// Ein Treffer darf als Kartencode gemerkt werden, wenn er sicher zur Karte gehört:
+// über Code oder Set-Code gefunden oder Name identisch. Unscharfe Namenstreffer nicht.
+function ygoTrustedMatch(card, name){
+  if(!card || !card.id) return false;
+  if(card.__via === 'id' || card.__via === 'set') return true;
+  return String(card.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase();
+}
+
 // Set-Code der Sammlung (setCode 'PHHY' + cardNumber 'DE043') -> englischer Set-Code 'PHHY-EN043'
 function ygoEnglishSetCode(setInfo){
   const sc = ((setInfo && setInfo.setCode) || '').trim().toUpperCase();
@@ -70,17 +87,161 @@ async function fetchYgoCardBySet(setInfo){
     // Antwort kann ein einzelnes Objekt, eine Liste oder {data:[...]} sein
     let hit = Array.isArray(data) ? data[0] : (data && data.data ? data.data[0] : data);
     if(!hit || !hit.id) return null;
-    // Vollständige Kartendaten (Archetyp, Preise, Bilder) über die ID nachladen
-    try{
-      const res2 = await fetch('https://db.ygoprodeck.com/api/v7/cardinfo.php?id=' + encodeURIComponent(hit.id));
-      const raw2 = await res2.text();
-      const d2 = JSON.parse(raw2);
-      if(d2 && d2.data && d2.data.length > 0) return d2.data[0];
-    } catch(e){ /* Basisdaten genügen für das Bild */ }
-    return { id: hit.id, name: hit.name || '' };
+    // Vollständige Kartendaten (Archetyp, Preise, Bilder, Sets) über die ID nachladen
+    const full = await fetchYgoCardById(hit.id);
+    const out = full || { id: hit.id, name: hit.name || '' };
+    out.__via = 'set';
+    return out;
   } catch(e){
     return null;
   }
+}
+
+/* ============================================================
+   Kartencode (Passwort, meist 8-stellig)
+   ============================================================ */
+function ygoCleanPasscode(v){
+  const s = String(v == null ? '' : v).replace(/\D/g, '');
+  return (s.length >= 5 && s.length <= 10) ? s : '';
+}
+
+async function fetchYgoCardById(id){
+  const pc = ygoCleanPasscode(id);
+  if(!pc) return null;
+  async function get(url){
+    try{
+      const res = await fetch(url);
+      const data = JSON.parse(await res.text());
+      return (data && data.data && data.data.length) ? data.data[0] : null;
+    } catch(e){ return null; }
+  }
+  const base = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?id=' + pc;
+  let card = await get(base + '&language=de');
+  if(!card) card = await get(base);     // keine deutsche Daten: englisch
+  if(card) card.__via = 'id';
+  return card;
+}
+
+/* ---- Set-Auswahl: Sets, in denen die Karte erschienen ist ---- */
+let setPickerData = null;   // { sets: [...], lang: 'DE', selected: -1 }
+const YGO_LANGS = ['DE','EN','FR','IT','ES','PT'];
+
+function ygoMapRarity(r){
+  const s = String(r || '').trim();
+  if(!s) return '';
+  const hit = RARITIES.filter(function(x){ return x.toLowerCase() === s.toLowerCase(); })[0];
+  return hit || 'Andere';
+}
+
+function ygoSetOption(set){
+  const code = String(set.set_code || '').toUpperCase();
+  let m = code.match(/^([A-Z0-9]+)-([A-Z]{2})([A-Z0-9]+)$/);
+  if(!m) m = code.match(/^([A-Z0-9]+)-([A-Z])(\d+)$/);
+  if(!m) return null;
+  return {
+    setName: set.set_name || '',
+    enCode: code,
+    setCode: m[1],
+    number: m[3],
+    rarity: set.set_rarity || ''
+  };
+}
+
+function ygoBuildSetOptions(card){
+  const out = [];
+  (card && card.card_sets ? card.card_sets : []).forEach(function(s){
+    const o = ygoSetOption(s);
+    if(o) out.push(o);
+  });
+  return out;
+}
+
+function renderSetPicker(){
+  if(!setPickerData || !setPickerData.sets.length) return '';
+  const opts = '<option value="">– Set wählen –</option>' + setPickerData.sets.map(function(o, i){
+    const label = o.setName + ' · ' + o.enCode + (o.rarity ? ' · ' + o.rarity : '');
+    return '<option value="' + i + '" ' + (setPickerData.selected === i ? 'selected' : '') + '>' + escapeHtml(label) + '</option>';
+  }).join('');
+  const langs = YGO_LANGS.map(function(l){
+    return '<option value="' + l + '" ' + (setPickerData.lang === l ? 'selected' : '') + '>' + l + '</option>';
+  }).join('');
+  return '<div class="field"><label>Set wählen (füllt Set-Kürzel, Kartennummer und Rarität)</label>' +
+    '<div style="display:flex;gap:8px;">' +
+      '<select id="f-setpick" style="flex:1;min-width:0;">' + opts + '</select>' +
+      '<select id="f-setlang" style="width:84px;" aria-label="Sprache der Karte">' + langs + '</select>' +
+    '</div>' +
+    '<div class="hint" style="margin-top:6px;">Die Datenbank führt englische Set-Codes. Die Nummer wird für die gewählte Sprache umgesetzt, bitte kurz mit deiner Karte vergleichen.</div>' +
+  '</div>';
+}
+
+function applySetPick(idx){
+  if(!setPickerData) return;
+  const o = setPickerData.sets[idx];
+  if(!o) return;
+  setPickerData.selected = idx;
+  draft.setCode = o.setCode;
+  draft.cardNumber = setPickerData.lang + o.number;
+  const r = ygoMapRarity(o.rarity);
+  if(r) draft.rarity = r;
+  renderModal();
+}
+
+function attachSetPickerListeners(){
+  const pick = document.getElementById('f-setpick');
+  if(pick){
+    pick.onchange = function(){
+      if(pick.value === ''){ setPickerData.selected = -1; return; }
+      applySetPick(parseInt(pick.value, 10));
+    };
+  }
+  const lang = document.getElementById('f-setlang');
+  if(lang){
+    lang.onchange = function(){
+      setPickerData.lang = lang.value;
+      if(setPickerData.selected >= 0) applySetPick(setPickerData.selected);
+    };
+  }
+}
+
+async function loadCardData(){
+  const setStatus = function(msg){ const el = document.getElementById('load-status'); if(el) el.textContent = msg; };
+  const pc = ygoCleanPasscode(draft.passcode);
+  const nm = (draft.name || '').trim();
+  if(!pc && !nm){ setStatus('Bitte Kartencode oder Kartennamen eingeben.'); return; }
+  setStatus('Lade Kartendaten …');
+  try{
+    let card = null;
+    if(pc) card = await fetchYgoCardById(pc);
+    if(!card && nm) card = await fetchYgoCard(nm, { setCode: draft.setCode, cardNumber: draft.cardNumber });
+    if(!card){
+      setStatus(pc ? 'Kein Treffer für diesen Kartencode. Prüfe die Ziffern oder suche über den Namen.' : 'Karte nicht gefunden (DE/EN). Bitte manuell eintragen.');
+      return;
+    }
+    draft.passcode = String(card.id);
+    if(card.archetype) draft.archetype = card.archetype;
+    if(card.__via === 'id' && card.name){
+      if(!nm){
+        draft.name = card.name;
+      } else if(nm.toLowerCase() !== card.name.toLowerCase()){
+        if(window.confirm('Kartenname "' + nm + '" durch "' + card.name + '" ersetzen?')) draft.name = card.name;
+      }
+    }
+    const sets = ygoBuildSetOptions(card);
+    setPickerData = { sets: sets, lang: 'DE', selected: -1 };
+    renderModal();
+    setStatus('Gefunden: ' + card.name + (sets.length ? ' · ' + sets.length + ' Sets zur Auswahl' : ' · keine Set-Angaben in der Datenbank'));
+  } catch(e){
+    console.error('Kartendaten laden fehlgeschlagen', e);
+    setStatus('Kartendaten konnten nicht geladen werden.');
+  }
+}
+
+// Merkt den Kartencode im offenen Formular, wenn der Treffer sicher zur Karte gehört
+function rememberPasscodeInDraft(card, name){
+  if(draft.passcode || !ygoTrustedMatch(card, name)) return;
+  draft.passcode = String(card.id);
+  const el = document.getElementById('f-passcode');
+  if(el) el.value = draft.passcode;
 }
 
 async function fetchArchetype(){
@@ -89,8 +250,9 @@ async function fetchArchetype(){
   if(!lookupName){ setStatus('Bitte zuerst einen Kartennamen eingeben.'); return; }
   setStatus('Archetyp wird gesucht für "' + lookupName + '"…');
   try{
-    const card = await fetchYgoCard(lookupName, { setCode: draft.setCode, cardNumber: draft.cardNumber });
+    const card = await fetchYgoCard(lookupName, { setCode: draft.setCode, cardNumber: draft.cardNumber, passcode: draft.passcode });
     if(!card){ setStatus('Karte nicht gefunden (DE/EN). Bitte manuell eintragen.'); return; }
+    rememberPasscodeInDraft(card, lookupName);
     if(!card.archetype){ setStatus('Kein offizieller Archetyp gefunden.'); return; }
     draft.archetype = card.archetype;
     setStatus('Übernommen: ' + card.archetype);
@@ -108,8 +270,9 @@ async function fetchCardmarketPrice(){
   if(!lookupName){ setStatus('Bitte zuerst einen Kartennamen eingeben.'); return; }
   setStatus('Preis wird gesucht für "' + lookupName + '"…');
   try{
-    const card = await fetchYgoCard(lookupName, { setCode: draft.setCode, cardNumber: draft.cardNumber });
+    const card = await fetchYgoCard(lookupName, { setCode: draft.setCode, cardNumber: draft.cardNumber, passcode: draft.passcode });
     if(!card){ setStatus('Karte nicht gefunden (DE/EN). Bitte manuell eintragen.'); return; }
+    rememberPasscodeInDraft(card, lookupName);
     const prices = card.card_prices && card.card_prices[0];
     const price = prices ? parseFloat(prices.cardmarket_price) : NaN;
     if(!prices || isNaN(price) || price===0){ setStatus('Kein Cardmarket-Preis verfügbar.'); return; }
@@ -134,7 +297,14 @@ async function batchFetchArchetypes(onProgress){
     const c = todo[i];
     if(onProgress) onProgress(i+1, todo.length, updated);
     try{
-      const apiCard = await fetchYgoCard(c.name.trim(), { setCode: c.setCode, cardNumber: c.cardNumber });
+      const apiCard = await fetchYgoCard(c.name.trim(), { setCode: c.setCode, cardNumber: c.cardNumber, passcode: c.passcode });
+      if(apiCard && !c.passcode && ygoTrustedMatch(apiCard, c.name)){
+        const pi = cards.findIndex(function(x){ return x.id===c.id; });
+        if(pi!==-1){
+          cards[pi].passcode = String(apiCard.id);
+          if(updatedIds.indexOf(c.id) === -1) updatedIds.push(c.id);
+        }
+      }
       if(apiCard && apiCard.archetype){
         const newArchetype = apiCard.archetype;
         // Nur updaten wenn leer ODER abweichend (normalisiert auf englisch)

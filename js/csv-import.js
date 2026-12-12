@@ -149,7 +149,7 @@ function parseCsv(text){
   if(allRows.length<2) return {rows:[]};
   const headers = allRows[0].map(function(h){ return h.toLowerCase(); });
   const fieldMap = {
-    name:'name', setcode:'setCode', 'set-kürzel':'setCode', set:'setCode',
+    name:'name', passcode:'passcode', kartencode:'passcode', setcode:'setCode', 'set-kürzel':'setCode', set:'setCode',
     cardnumber:'cardNumber', kartennummer:'cardNumber', nummer:'cardNumber',
     rarity:'rarity', 'rarität':'rarity', condition:'condition', zustand:'condition',
     quantity:'quantity', anzahl:'quantity', haves:'quantity',

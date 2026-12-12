@@ -14,6 +14,7 @@ let binderImgCache = null;
 let binderImgQueue = [];
 let binderImgMiss = {};      // nur für diese Sitzung: Karten ohne Treffer (wird nicht gespeichert)
 let binderImgBusy = false;
+let binderPasscodeDirty = [];   // Karten, bei denen ein Kartencode neu gefunden wurde
 
 const BINDER_DEFAULTS = { mode: 'binder', cols: 3, rows: 3, spread: 0, maxPages: 10, size: 90 };
 
@@ -158,7 +159,7 @@ function renderBinderSlot(list, idx, cfg){
   const stacked = list.length > 1;
   const art = (cfg && cfg.art && cfg.art[c.id]) ? cfg.art[c.id] : '';
   const names = list.map(function(x){ return x.name; }).join(' · ');
-  return '<button type="button" class="binder-slot filled' + (stacked ? ' stacked' : '') + '" data-bslot="' + idx + '" data-bname="' + escapeAttr(c.name) + '" data-bsc="' + escapeAttr(c.setCode || '') + '" data-bcn="' + escapeAttr(c.cardNumber || '') + '"' + (art ? ' data-bart="' + escapeAttr(art) + '"' : '') + ' title="' + escapeAttr(names) + '">' +
+  return '<button type="button" class="binder-slot filled' + (stacked ? ' stacked' : '') + '" data-bslot="' + idx + '" data-bname="' + escapeAttr(c.name) + '" data-bsc="' + escapeAttr(c.setCode || '') + '" data-bcn="' + escapeAttr(c.cardNumber || '') + '" data-bpc="' + escapeAttr(c.passcode || '') + '" data-bcid="' + escapeAttr(c.id) + '"' + (art ? ' data-bart="' + escapeAttr(art) + '"' : '') + ' title="' + escapeAttr(names) + '">' +
     '<span class="binder-slot-name">' + escapeHtml(c.name) + '</span>' +
     (stacked ? '<span class="binder-slot-count">×' + list.length + '</span>' : '') +
   '</button>';
@@ -464,7 +465,7 @@ function binderApplyImages(){
     } else if(!binderImgMiss[name]){
       const known = binderImgQueue.some(function(q){ return q.name === name; });
       if(!known){
-        binderImgQueue.push({ name: name, setCode: el.getAttribute('data-bsc') || '', cardNumber: el.getAttribute('data-bcn') || '' });
+        binderImgQueue.push({ name: name, setCode: el.getAttribute('data-bsc') || '', cardNumber: el.getAttribute('data-bcn') || '', passcode: el.getAttribute('data-bpc') || '', cardId: el.getAttribute('data-bcid') || '' });
       }
     }
   });
@@ -478,9 +479,14 @@ async function binderRunQueue(){
     const name = job.name;
     let id = 0;
     try {
-      const c = await fetchYgoCard(name, { setCode: job.setCode, cardNumber: job.cardNumber });
+      const c = await fetchYgoCard(name, { setCode: job.setCode, cardNumber: job.cardNumber, passcode: job.passcode });
       if(c){
         id = (c.card_images && c.card_images[0] && c.card_images[0].id) || c.id || 0;
+        // Sicher gefundene Karte: Kartencode in der Sammlung nachtragen (Speichern gesammelt am Ende)
+        if(job.cardId && !job.passcode && ygoTrustedMatch(c, name)){
+          const ac = cards.find(function(x){ return x.id === job.cardId; });
+          if(ac && !ac.passcode){ ac.passcode = String(c.id); binderPasscodeDirty.push(ac.id); }
+        }
       }
     } catch(e){
       continue; // Netzwerkfehler: nicht merken, beim nächsten Rendern erneut versuchen
@@ -499,6 +505,10 @@ async function binderRunQueue(){
     await new Promise(function(r){ setTimeout(r, 120); });
   }
   binderImgBusy = false;
+  if(binderPasscodeDirty.length){
+    const ids = binderPasscodeDirty.splice(0);
+    persist(ids);
+  }
 }
 
 /* ---------- Bild-Diagnose (zeigt, an welchem Schritt die Suche scheitert) ---------- */
@@ -771,7 +781,7 @@ async function openBinderArtworkPicker(folder, cardId){
   document.getElementById('binder-modal-overlay').onclick = function(e){ if(e.target.id === 'binder-modal-overlay') closeBinderModal(); };
 
   let card = null;
-  try { card = await fetchYgoCard(c.name, { setCode: c.setCode, cardNumber: c.cardNumber }); } catch(e){}
+  try { card = await fetchYgoCard(c.name, { setCode: c.setCode, cardNumber: c.cardNumber, passcode: c.passcode }); } catch(e){}
   let imgs = (card && card.card_images) ? card.card_images : [];
   if(!imgs.length && card && card.id){   // nur Basisdaten vorhanden -> vollständige Karte über die ID holen
     try {
