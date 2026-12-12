@@ -11,6 +11,7 @@ create table if not exists cards (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
   name text not null,
+  passcode text,
   set_code text,
   card_number text,
   rarity text,
@@ -82,3 +83,6 @@ alter table settings add column if not exists folder_order text;
 alter table settings add column if not exists folder_visible text;
 alter table settings add column if not exists folder_card_order text;
 alter table settings add column if not exists folder_binder text;
+
+-- Kartencode (8-stelliges Passwort der Karte)
+alter table cards add column if not exists passcode text;
