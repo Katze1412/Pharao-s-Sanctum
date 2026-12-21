@@ -115,11 +115,17 @@ async function fetchYgoCardById(id){
       return (data && data.data && data.data.length) ? data.data[0] : null;
     } catch(e){ return null; }
   }
-  const base = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?id=' + pc;
-  let card = await get(base + '&language=de');
-  if(!card) card = await get(base);     // keine deutsche Daten: englisch
-  if(card) card.__via = 'id';
-  return card;
+  // Gedruckte Codes beginnen oft mit 0 (z. B. 04179255): zuerst so, dann ohne führende Nullen versuchen
+  const variants = [pc];
+  const stripped = pc.replace(/^0+/, '');
+  if(stripped && stripped !== pc) variants.push(stripped);
+  for(let i = 0; i < variants.length; i++){
+    const base = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?id=' + variants[i];
+    let card = await get(base + '&language=de');
+    if(!card) card = await get(base);     // keine deutsche Daten: englisch
+    if(card){ card.__via = 'id'; return card; }
+  }
+  return null;
 }
 
 /* ---- Set-Auswahl: Sets, in denen die Karte erschienen ist ---- */
@@ -135,15 +141,21 @@ function ygoMapRarity(r){
 
 function ygoSetOption(set){
   const code = String(set.set_code || '').toUpperCase();
+  if(!code) return null;
   let m = code.match(/^([A-Z0-9]+)-([A-Z]{2})([A-Z0-9]+)$/);
   if(!m) m = code.match(/^([A-Z0-9]+)-([A-Z])(\d+)$/);
-  if(!m) return null;
+  if(m){
+    return { setName: set.set_name || '', enCode: code, setCode: m[1], number: m[3], rarity: set.set_rarity || '', raw: false };
+  }
+  // Ungewohntes Format: trotzdem anbieten, Nummer unverändert übernehmen
+  const dash = code.indexOf('-');
   return {
     setName: set.set_name || '',
     enCode: code,
-    setCode: m[1],
-    number: m[3],
-    rarity: set.set_rarity || ''
+    setCode: dash > 0 ? code.slice(0, dash) : code,
+    number: dash > 0 ? code.slice(dash + 1) : '',
+    rarity: set.set_rarity || '',
+    raw: true
   };
 }
 
@@ -180,7 +192,7 @@ function applySetPick(idx){
   if(!o) return;
   setPickerData.selected = idx;
   draft.setCode = o.setCode;
-  draft.cardNumber = setPickerData.lang + o.number;
+  draft.cardNumber = o.raw ? o.number : (setPickerData.lang + o.number);
   const r = ygoMapRarity(o.rarity);
   if(r) draft.rarity = r;
   renderModal();
