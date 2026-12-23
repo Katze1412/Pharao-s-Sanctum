@@ -7,6 +7,7 @@ function restoreFocus(id){
    ============================================================ */
 function openModalForNew(presetBox){
   setPickerData = null;
+  setTabReset();
   draft = emptyDraft();
   if(presetBox) draft.box = presetBox;
   editingId = null;
@@ -49,11 +50,13 @@ function renderModal(){
     '<button data-mtab="manuell" class="' + (modalTab==='manuell'?'active':'') + '">Manuell</button>' +
     '<button data-mtab="csv" class="' + (modalTab==='csv'?'active':'') + '" ' + (editingId?'disabled':'') + '>CSV-Import</button>' +
     '<button data-mtab="scan" class="' + (modalTab==='scan'?'active':'') + '" ' + (editingId?'disabled':'') + '>Foto-Scan</button>' +
+    '<button data-mtab="sets" class="' + (modalTab==='sets'?'active':'') + '" ' + (editingId?'disabled':'') + '>Sets</button>' +
   '</div>';
 
   let body = '';
   if(modalTab==='manuell') body = renderManualForm();
   else if(modalTab==='csv') body = renderCsvImport();
+  else if(modalTab==='sets') body = renderSetsForm();
   else body = renderScanForm();
 
   root.innerHTML = '' +
@@ -78,6 +81,7 @@ function renderModal(){
   if(modalTab==='manuell') attachManualListeners();
   if(modalTab==='csv') attachCsvListeners();
   if(modalTab==='scan') attachScanListeners();
+  if(modalTab==='sets') attachSetsListeners();
 }
 
 function renderManualForm(){
@@ -313,3 +317,350 @@ async function deleteCurrentCard(){
 }
 
 /* ----- CSV Import ----- */
+
+
+/* ============================================================
+   SETS — Karten eines Sets auswählen und der Sammlung hinzufügen
+   ============================================================ */
+const setTab = {
+  list: null, listError: '', query: '', results: [],
+  chosen: null, rows: [], picks: {}, filter: '',
+  lang: 'DE', box: '', condition: 'Near Mint',
+  busy: '', error: '', prefsLoaded: false, listRequested: false
+};
+
+function setTabInitPrefs(){
+  if(setTab.prefsLoaded) return;
+  setTab.prefsLoaded = true;
+  try{
+    const p = JSON.parse(localStorage.getItem('ps_set_prefs') || '{}');
+    if(p.lang && YGO_LANGS.indexOf(p.lang) !== -1) setTab.lang = p.lang;
+    if(typeof p.box === 'string') setTab.box = p.box;
+    if(p.condition) setTab.condition = p.condition;
+  } catch(e){}
+}
+function setTabSavePrefs(){
+  try{ localStorage.setItem('ps_set_prefs', JSON.stringify({ lang: setTab.lang, box: setTab.box, condition: setTab.condition })); } catch(e){}
+}
+function setTabReset(){
+  setTab.query = ''; setTab.results = []; setTab.chosen = null; setTab.rows = [];
+  setTab.picks = {}; setTab.filter = ''; setTab.busy = ''; setTab.error = '';
+}
+
+async function setTabApi(url){
+  try{
+    const res = await fetch(url);
+    const data = JSON.parse(await res.text());
+    return (data && Array.isArray(data.data)) ? data.data : [];
+  } catch(e){ return []; }
+}
+
+async function setTabLoadList(){
+  if(setTab.list || setTab.busy === 'list') return;
+  try{
+    const raw = JSON.parse(localStorage.getItem('ps_setlist_v1') || 'null');
+    if(raw && raw.t && (Date.now() - raw.t) < 7 * 86400000 && Array.isArray(raw.l) && raw.l.length){
+      setTab.list = raw.l;
+      if(modalTab === 'sets') renderModal();
+      return;
+    }
+  } catch(e){}
+  setTab.busy = 'list'; setTab.listError = '';
+  if(modalTab === 'sets') renderModal();
+  try{
+    const res = await fetch('https://db.ygoprodeck.com/api/v7/cardsets.php');
+    const data = JSON.parse(await res.text());
+    if(!Array.isArray(data) || !data.length) throw new Error('unerwartete Antwort');
+    setTab.list = data.map(function(x){ return { name: x.set_name || '', code: x.set_code || '', num: x.num_of_cards || 0, date: x.tcg_date || '' }; });
+    try{ localStorage.setItem('ps_setlist_v1', JSON.stringify({ t: Date.now(), l: setTab.list })); } catch(e){}
+  } catch(e){
+    setTab.listError = 'Die Set-Liste konnte nicht geladen werden (Internet?).';
+  }
+  setTab.busy = '';
+  if(modalTab === 'sets') renderModal();
+}
+
+function setTabSearch(q){
+  const n = String(q || '').trim().toLowerCase();
+  if(!setTab.list || n.length < 2){ setTab.results = []; return; }
+  const hits = setTab.list.filter(function(s){
+    return s.name.toLowerCase().indexOf(n) !== -1 || s.code.toLowerCase().indexOf(n) !== -1;
+  });
+  const score = function(s){
+    const c = s.code.toLowerCase(), nm = s.name.toLowerCase();
+    if(c === n) return 0;
+    if(c.indexOf(n) === 0) return 1;
+    if(nm.indexOf(n) === 0) return 2;
+    return 3;
+  };
+  hits.sort(function(a, b){ return (score(a) - score(b)) || String(b.date).localeCompare(String(a.date)); });
+  setTab.results = hits.slice(0, 40);
+}
+
+function setResultsHtml(){
+  if(setTab.busy === 'list') return '<div class="hint">Set-Liste wird geladen …</div>';
+  if(setTab.listError) return '<div class="hint">' + escapeHtml(setTab.listError) + '</div>';
+  if(String(setTab.query).trim().length < 2) return '<div class="hint">Mindestens 2 Zeichen eingeben.</div>';
+  if(!setTab.results.length) return '<div class="hint">Kein Set gefunden.</div>';
+  return setTab.results.map(function(s, i){
+    return '<div class="card-row" data-stset="' + i + '" style="cursor:pointer;">' +
+      '<div class="info" style="flex:1;min-width:0;"><div style="font-weight:600;word-break:break-word;">' + escapeHtml(s.name) + '</div>' +
+      '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(s.code) + (s.date ? ' · ' + escapeHtml(s.date) : '') + (s.num ? ' · ' + s.num + ' Karten' : '') + '</div></div>' +
+    '</div>';
+  }).join('');
+}
+
+function setRowDisplay(r){
+  const name = (setTab.lang === 'DE') ? (r.nameDe || r.nameEn) : r.nameEn;
+  const number = r.opt.raw ? r.opt.number : (setTab.lang + r.opt.number);
+  return { name: name, number: number };
+}
+
+// Rarität für die Sammlung: bekannte Namen wie in der Liste, sonst der Originaltext (damit Varianten nicht verschmelzen)
+function setStoredRarity(raw){
+  const mapped = ygoMapRarity(raw);
+  return (mapped === 'Andere') ? (String(raw || '').trim() || 'Andere') : mapped;
+}
+
+function setOwnedCount(r){
+  const d = setRowDisplay(r);
+  const rar = setStoredRarity(r.rarity).toLowerCase();
+  let n = 0;
+  cards.forEach(function(c){
+    if((c.setCode || '').toLowerCase() === r.opt.setCode.toLowerCase() &&
+       (c.cardNumber || '').toLowerCase() === d.number.toLowerCase() &&
+       (c.rarity || '').toLowerCase() === rar){
+      n += parseInt(c.quantity, 10) || 1;
+    }
+  });
+  return n;
+}
+
+function setRowHtml(i){
+  const r = setTab.rows[i];
+  const d = setRowDisplay(r);
+  const q = setTab.picks[i] || 0;
+  const owned = setOwnedCount(r);
+  return '<div class="card-row" data-strow="' + i + '" style="cursor:pointer;' + (q ? 'border-color:var(--gold);' : '') + '">' +
+    '<div class="info" style="flex:1;min-width:0;">' +
+      '<div style="font-weight:600;word-break:break-word;">' + escapeHtml(d.name) + '</div>' +
+      '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(d.number) + ' · ' + escapeHtml(r.rarity || '–') +
+        (owned ? ' · <span style="color:var(--gold-bright);">' + owned + ' vorhanden</span>' : '') + '</div>' +
+    '</div>' +
+    '<div class="binder-stepper">' +
+      '<button type="button" data-stminus="' + i + '">−</button><b>' + q + '</b><button type="button" data-stplus="' + i + '">+</button>' +
+    '</div>' +
+  '</div>';
+}
+
+function setVisibleRows(){
+  const f = String(setTab.filter || '').trim().toLowerCase();
+  const out = [];
+  setTab.rows.forEach(function(r, i){
+    if(f){
+      const d = setRowDisplay(r);
+      const hay = (d.name + ' ' + r.nameEn + ' ' + d.number + ' ' + (r.rarity || '')).toLowerCase();
+      if(hay.indexOf(f) === -1) return;
+    }
+    out.push(i);
+  });
+  return out;
+}
+
+function setListHtml(){
+  if(setTab.busy === 'cards') return '<div class="hint">Karten des Sets werden geladen …</div>';
+  if(setTab.error) return '<div class="hint">' + escapeHtml(setTab.error) + '</div>';
+  const vis = setVisibleRows();
+  if(!vis.length) return '<div class="hint">Keine Treffer.</div>';
+  return vis.map(setRowHtml).join('');
+}
+
+function setPickedTotal(){
+  let n = 0;
+  Object.keys(setTab.picks).forEach(function(k){ n += setTab.picks[k] || 0; });
+  return n;
+}
+
+function setFooterUpdate(){
+  const btn = document.getElementById('st-add');
+  if(!btn) return;
+  const n = setPickedTotal();
+  btn.disabled = n === 0;
+  btn.textContent = n ? (n + (n === 1 ? ' Karte' : ' Karten') + ' hinzufügen') : 'Karten auswählen';
+}
+
+function renderSetsForm(){
+  setTabInitPrefs();
+  if(!setTab.list && !setTab.listRequested){
+    setTab.listRequested = true;
+    setTimeout(setTabLoadList, 0);
+  }
+  if(!setTab.chosen){
+    return '' +
+    '<div class="field"><label>Set suchen (Name oder Kürzel)</label>' +
+      '<input id="st-query" type="text" autocomplete="off" placeholder="z. B. Photon Hypernova oder PHHY" value="' + escapeAttr(setTab.query) + '"></div>' +
+    '<div id="st-results" style="max-height:48vh;overflow-y:auto;">' + setResultsHtml() + '</div>' +
+    '<div class="hint" style="margin-top:8px;">Wähle ein Set, hake dann die Karten an, die du besitzt, und füge sie auf einmal deiner Sammlung hinzu.</div>';
+  }
+  const s = setTab.chosen;
+  const langOpts = YGO_LANGS.map(function(l){ return '<option value="' + l + '"' + (setTab.lang === l ? ' selected' : '') + '>' + l + '</option>'; }).join('');
+  const locPool = locations.slice();
+  if(setTab.box && locPool.indexOf(setTab.box) === -1) locPool.push(setTab.box);
+  const boxOpts = '<option value="">– kein Lagerort –</option>' + locPool.map(function(l){ return '<option value="' + escapeAttr(l) + '"' + (setTab.box === l ? ' selected' : '') + '>' + escapeHtml(l) + '</option>'; }).join('');
+  const condOpts = CONDITIONS.map(function(c){ return '<option value="' + escapeAttr(c) + '"' + (setTab.condition === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('');
+  return '' +
+  '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">' +
+    '<div style="min-width:0;"><div style="font-weight:700;word-break:break-word;">' + escapeHtml(s.name) + '</div><div class="hint" style="margin:0;">' + escapeHtml(s.code) + '</div></div>' +
+    '<button type="button" id="st-back" class="btn btn-secondary" style="width:auto;padding:6px 12px;font-size:12px;">Anderes Set</button>' +
+  '</div>' +
+  '<div class="field-row">' +
+    '<div class="field"><label>Lagerort</label><select id="st-box">' + boxOpts + '</select></div>' +
+    '<div class="field"><label>Zustand</label><select id="st-cond">' + condOpts + '</select></div>' +
+    '<div class="field" style="max-width:90px;"><label>Sprache</label><select id="st-lang">' + langOpts + '</select></div>' +
+  '</div>' +
+  '<div class="field"><input id="st-filter" type="text" autocomplete="off" placeholder="In diesem Set filtern (Name, Nummer, Rarität)" value="' + escapeAttr(setTab.filter) + '"></div>' +
+  '<div style="display:flex;gap:8px;margin-bottom:8px;">' +
+    '<button type="button" id="st-all" class="btn btn-secondary" style="width:auto;padding:5px 10px;font-size:12px;">Alle sichtbaren +1</button>' +
+    '<button type="button" id="st-none" class="btn btn-secondary" style="width:auto;padding:5px 10px;font-size:12px;">Auswahl leeren</button>' +
+  '</div>' +
+  '<div id="st-list" style="max-height:40vh;overflow-y:auto;">' + setListHtml() + '</div>' +
+  '<button type="button" id="st-add" class="btn btn-primary" style="margin-top:10px;" disabled>Karten auswählen</button>';
+}
+
+async function setTabChoose(idx){
+  const s = setTab.results[idx];
+  if(!s) return;
+  setTab.chosen = s; setTab.rows = []; setTab.picks = {}; setTab.filter = '';
+  setTab.busy = 'cards'; setTab.error = '';
+  renderModal();
+  try{
+    const base = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?cardset=' + encodeURIComponent(s.name);
+    const both = await Promise.all([setTabApi(base), setTabApi(base + '&language=de')]);
+    const en = both[0], de = both[1];
+    const deName = {};
+    de.forEach(function(c){ deName[c.id] = c.name; });
+    const rows = [];
+    en.forEach(function(c){
+      (c.card_sets || []).forEach(function(cs){
+        if(String(cs.set_name || '').toLowerCase() !== s.name.toLowerCase()) return;
+        const o = ygoSetOption(cs);
+        if(!o) return;
+        rows.push({
+          id: c.id, nameEn: c.name,
+          nameDe: (deName[c.id] && deName[c.id] !== c.name) ? deName[c.id] : '',
+          archetype: c.archetype || '', opt: o, rarity: cs.set_rarity || ''
+        });
+      });
+    });
+    rows.sort(function(a, b){
+      return a.opt.number.localeCompare(b.opt.number, undefined, { numeric: true }) || String(a.rarity).localeCompare(String(b.rarity));
+    });
+    setTab.rows = rows;
+    if(!rows.length) setTab.error = 'Zu diesem Set wurden keine Karten gefunden.';
+  } catch(e){
+    setTab.error = 'Karten des Sets konnten nicht geladen werden.';
+  }
+  setTab.busy = '';
+  if(modalTab === 'sets') renderModal();
+}
+
+async function setTabAdd(){
+  const keys = Object.keys(setTab.picks).filter(function(k){ return setTab.picks[k] > 0; });
+  if(!keys.length) return;
+  let added = 0, bumped = 0;
+  const ids = [];
+  keys.forEach(function(k){
+    const r = setTab.rows[k];
+    const qty = setTab.picks[k];
+    const d = setRowDisplay(r);
+    const rarity = setStoredRarity(r.rarity);
+    const ex = cards.find(function(c){
+      return (c.setCode || '').toLowerCase() === r.opt.setCode.toLowerCase() &&
+             (c.cardNumber || '').toLowerCase() === d.number.toLowerCase() &&
+             (c.rarity || '').toLowerCase() === rarity.toLowerCase();
+    });
+    if(ex){
+      ex.quantity = (parseInt(ex.quantity, 10) || 1) + qty;
+      if(!ex.passcode) ex.passcode = String(r.id);
+      if(ids.indexOf(ex.id) === -1) ids.push(ex.id);
+      bumped++;
+    } else {
+      const c = Object.assign(emptyDraft(), {
+        id: uid(), name: d.name, passcode: String(r.id),
+        setCode: r.opt.setCode, cardNumber: d.number, rarity: rarity,
+        condition: setTab.condition, quantity: qty, box: setTab.box, archetype: r.archetype
+      });
+      cards.push(c);
+      ids.push(c.id);
+      added++;
+    }
+  });
+  const ok = await persist(ids);
+  setTab.picks = {};
+  render();
+  renderModal();
+  const parts = [];
+  if(added) parts.push(added + ' neu');
+  if(bumped) parts.push(bumped + ' erhöht');
+  showToast(ok ? ('Hinzugefügt: ' + parts.join(', ')) : 'Gespeichert im Browser, aber Sync fehlgeschlagen — bitte erneut versuchen');
+}
+
+function attachSetsListeners(){
+  if(!setTab.chosen){
+    const q = document.getElementById('st-query');
+    const box = document.getElementById('st-results');
+    if(q){
+      q.oninput = function(){
+        setTab.query = q.value;
+        setTabSearch(q.value);
+        box.innerHTML = setResultsHtml();
+      };
+    }
+    if(box){
+      box.onclick = function(e){
+        const row = e.target.closest('[data-stset]');
+        if(row) setTabChoose(parseInt(row.getAttribute('data-stset'), 10));
+      };
+    }
+    if(q && setTab.query){ setTabSearch(setTab.query); box.innerHTML = setResultsHtml(); }
+    return;
+  }
+  document.getElementById('st-back').onclick = function(){ setTab.chosen = null; setTab.rows = []; setTab.picks = {}; renderModal(); };
+  document.getElementById('st-box').onchange = function(e){ setTab.box = e.target.value; setTabSavePrefs(); };
+  document.getElementById('st-cond').onchange = function(e){ setTab.condition = e.target.value; setTabSavePrefs(); };
+  document.getElementById('st-lang').onchange = function(e){
+    setTab.lang = e.target.value; setTabSavePrefs();
+    document.getElementById('st-list').innerHTML = setListHtml();
+  };
+  document.getElementById('st-filter').oninput = function(e){
+    setTab.filter = e.target.value;
+    document.getElementById('st-list').innerHTML = setListHtml();
+  };
+  document.getElementById('st-all').onclick = function(){
+    setVisibleRows().forEach(function(i){ setTab.picks[i] = Math.min(99, (setTab.picks[i] || 0) + 1); });
+    document.getElementById('st-list').innerHTML = setListHtml();
+    setFooterUpdate();
+  };
+  document.getElementById('st-none').onclick = function(){
+    setTab.picks = {};
+    document.getElementById('st-list').innerHTML = setListHtml();
+    setFooterUpdate();
+  };
+  document.getElementById('st-add').onclick = setTabAdd;
+  document.getElementById('st-list').onclick = function(e){
+    const plus = e.target.closest('[data-stplus]');
+    const minus = e.target.closest('[data-stminus]');
+    const row = e.target.closest('[data-strow]');
+    let i = null, delta = 0;
+    if(plus){ i = plus.getAttribute('data-stplus'); delta = 1; }
+    else if(minus){ i = minus.getAttribute('data-stminus'); delta = -1; }
+    else if(row){ i = row.getAttribute('data-strow'); delta = 1; }
+    if(i === null) return;
+    const q = Math.max(0, Math.min(99, (setTab.picks[i] || 0) + delta));
+    if(q) setTab.picks[i] = q; else delete setTab.picks[i];
+    const el = document.querySelector('[data-strow="' + i + '"]');
+    if(el) el.outerHTML = setRowHtml(parseInt(i, 10));
+    setFooterUpdate();
+  };
+  setFooterUpdate();
+}
