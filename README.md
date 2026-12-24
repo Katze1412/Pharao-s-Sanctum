@@ -1,2 +1,4 @@
 # Pharao-s-Sanctum
-Meine Yugioh Lokalisierungsapp
+Meine Yugioh Lokalisierungsapp 
+
+test
